@@ -1,47 +1,51 @@
 #!/usr/bin/env bash
-# 功能：应用设置页提交后，重新生成配置并重启 Redis 使端口/内存/密码变更生效。
-set -uo pipefail
+# 功能：应用设置保存后生效。按设置页的值重写托管配置并重启 Redis；密码留空表示不修改。
+#       端口或密码变化后，WeKnora 等客户端的 REDIS_ADDR / REDIS_PASSWORD 需要同步修改。
+#       新设置下启动失败时，自动回滚到之前的配置并恢复服务。
+set -euo pipefail
 
-APP_NAME="${TRIM_APPNAME:-fnredis}"
-APPDEST="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
-PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
-CONF="${PKGVAR}/redis.conf"
-LOG_FILE="${PKGVAR}/logs/app.log"
-ENV_FILE="${TRIM_PKGETC:-/vol2/@appconf/${APP_NAME}}/redis.env"
+source "${TRIM_APPDEST:-/var/apps/fnredis/target}/scripts/common.sh"
 
-log_msg() { printf '%s - %s\n' "$(date '+%F %T')" "$1" >> "$LOG_FILE"; }
+load_conf
+OLD_PORT="$REDIS_PORT"
+OLD_PASSWORD="$REDIS_PASSWORD"
+OLD_MAXMEMORY_MB="$REDIS_MAXMEMORY_MB"
 
-log_msg "config_callback: 应用设置变更，重写配置并重启"
-
-# 读取现有密码（向导密码留空=不修改）
-OLD_PW=""
-if [ -f "$CONF" ]; then
-  OLD_PW=$(grep -oP '^requirepass \K.*' "$CONF" | head -1)
-fi
-NEW_PW="${wizard_password:-$OLD_PW}"
-
-# 重写配置
-cat > "$CONF" << EOF
-bind 127.0.0.1
-port ${wizard_port:-16379}
-requirepass ${NEW_PW}
-dir ${PKGVAR}/data
-dbfilename dump.rdb
-appendonly no
-save 900 1
-save 300 10
-save 60 10000
-maxmemory ${wizard_maxmemory_mb:-256}mb
-maxmemory-policy allkeys-lru
-daemonize no
-pidfile ${PKGVAR}/run/redis.pid
-logfile ${PKGVAR}/logs/redis-err.log
-EOF
-
-# 同步密码到 appcenter env（WeKnora 读取用）
-if [ -f "$ENV_FILE" ] && [ -n "${wizard_password:-}" ]; then
-  sed -i "s|^REDIS_PASSWORD=.*|REDIS_PASSWORD=${NEW_PW}|" "$ENV_FILE"
+REDIS_PORT="${wizard_port:-$REDIS_PORT}"
+REDIS_MAXMEMORY_MB="${wizard_maxmemory_mb:-$REDIS_MAXMEMORY_MB}"
+if [[ -n "${wizard_password:-}" ]]; then
+    REDIS_PASSWORD="$wizard_password"
 fi
 
-log_msg "config_callback: 配置已更新（port=${wizard_port:-16379}）"
-exit 0
+is_uint "$REDIS_PORT" && (( 10#${REDIS_PORT} >= 1024 && 10#${REDIS_PORT} <= 65535 )) \
+  || fail "端口必须是 1024-65535 的整数，当前值：${REDIS_PORT}"
+is_valid_password "$REDIS_PASSWORD" || fail "Redis 密码不合法（至少 8 位的字母、数字、下划线或连字符）"
+is_uint "$REDIS_MAXMEMORY_MB" && (( 10#${REDIS_MAXMEMORY_MB} >= 16 )) \
+  || fail "内存上限必须是不少于 16 的整数（MB），当前值：${REDIS_MAXMEMORY_MB}"
+
+if [[ "$REDIS_PORT" == "$OLD_PORT" && "$REDIS_PASSWORD" == "$OLD_PASSWORD" && "$REDIS_MAXMEMORY_MB" == "$OLD_MAXMEMORY_MB" ]]; then
+    log_msg "config_callback: 设置未变化"
+    echo "CONFIG-CALLBACK-DONE"
+    exit 0
+fi
+
+# 新端口已被别的程序占着：不改配置，直接报错
+if [[ "$REDIS_PORT" != "$OLD_PORT" ]] && port_in_use; then
+    fail "端口 ${REDIS_PORT} 已被其他程序占用，设置未保存，请更换端口"
+fi
+
+cp -f "$CONF" "${CONF}.prev"
+write_conf "$REDIS_PORT" "$REDIS_PASSWORD" "$REDIS_MAXMEMORY_MB"
+log_msg "config_callback: port=${REDIS_PORT} maxmemory=${REDIS_MAXMEMORY_MB}mb"
+
+stop_redis 30 || true
+if ! bash "${APP_BASE}/cmd/main" start; then
+    log_msg "ERROR: 新设置下 Redis 启动失败，回滚到之前的配置"
+    stop_redis 10 || true
+    mv -f "${CONF}.prev" "$CONF"
+    bash "${APP_BASE}/cmd/main" start || true
+    fail "Redis 用新设置启动失败，已恢复原来的配置，请查看 ${ERR_LOG}"
+fi
+rm -f "${CONF}.prev"
+
+echo "CONFIG-CALLBACK-DONE"
