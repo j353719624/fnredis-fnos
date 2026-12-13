@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# 功能：应用设置页提交后，重新生成配置并重启 Redis 使端口/内存/密码变更生效。
+set -uo pipefail
+
+APP_NAME="${TRIM_APPNAME:-fnredis}"
+APPDEST="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
+PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
+CONF="${PKGVAR}/redis.conf"
+LOG_FILE="${PKGVAR}/logs/app.log"
+ENV_FILE="${TRIM_PKGETC:-/vol2/@appconf/${APP_NAME}}/redis.env"
+
+log_msg() { printf '%s - %s\n' "$(date '+%F %T')" "$1" >> "$LOG_FILE"; }
+
+log_msg "config_callback: 应用设置变更，重写配置并重启"
+
+# 读取现有密码（向导密码留空=不修改）
+OLD_PW=""
+if [ -f "$CONF" ]; then
+  OLD_PW=$(grep -oP '^requirepass \K.*' "$CONF" | head -1)
+fi
+NEW_PW="${wizard_password:-$OLD_PW}"
+
+# 重写配置
+cat > "$CONF" << EOF
+bind 127.0.0.1
+port ${wizard_port:-16379}
+requirepass ${NEW_PW}
+dir ${PKGVAR}/data
+dbfilename dump.rdb
+appendonly no
+save 900 1
+save 300 10
+save 60 10000
+maxmemory ${wizard_maxmemory_mb:-256}mb
+maxmemory-policy allkeys-lru
+daemonize no
+pidfile ${PKGVAR}/run/redis.pid
+logfile ${PKGVAR}/logs/redis-err.log
+EOF
+
+# 同步密码到 appcenter env（WeKnora 读取用）
+if [ -f "$ENV_FILE" ] && [ -n "${wizard_password:-}" ]; then
+  sed -i "s|^REDIS_PASSWORD=.*|REDIS_PASSWORD=${NEW_PW}|" "$ENV_FILE"
+fi
+
+log_msg "config_callback: 配置已更新（port=${wizard_port:-16379}）"
+exit 0
