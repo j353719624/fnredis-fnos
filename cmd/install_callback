@@ -1,60 +1,55 @@
 #!/usr/bin/env bash
-# 功能：安装后初始化。生成配置、启动、冒烟。
-set -uo pipefail
+# 功能：安装后初始化。恢复或沿用数据、按向导生成配置、启动并验证。
+#
+# 数据来源（按顺序）：
+#   1. 数据目录已有数据（卸载时选择保留数据）：直接沿用；
+#   2. 数据目录为空、但共享目录里有安装前快照（上一次安装失败被飞牛回滚清空）：认领快照；
+#   3. 都没有：空库起步。
+# 设置规则：以本次向导填写的值为准（端口、密码、内存上限）；留空的项沿用现有配置；
+#           向导未带任何参数（覆盖升级）时完全沿用现有配置。
+# 失败处理：报出真实原因（密码不合法、端口被占、启动失败各自区分），并自行停掉已启动的进程。
+set -euo pipefail
 
-APP_NAME="${TRIM_APPNAME:-fnredis}"
-APPDEST="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
-PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
-PKGETC="${TRIM_PKGETC:-/vol2/@appconf/${APP_NAME}}"
-LOG_DIR="${PKGVAR}/logs"
-LOG_FILE="${LOG_DIR}/app.log"
-ERR_LOG="${LOG_DIR}/redis-err.log"
+source "${TRIM_APPDEST:-/var/apps/fnredis/target}/scripts/common.sh"
 
-APP_USER="${TRIM_USERNAME:-fnredis}"
-PORT="${wizard_port:-16379}"
-PASSWORD="${wizard_password:-}"
-
-log_msg() { mkdir -p "$LOG_DIR"; printf '%s - %s\n' "$(date '+%F %T')" "$1" >> "$LOG_FILE"; }
-fail() { log_msg "ERROR: $1"; printf '%s\n' "$1" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true; printf '%s\n' "$1" >&2; exit 1; }
+WIZ_PORT="${wizard_port:-}"
+WIZ_PASS="${wizard_password:-}"
+WIZ_MEM="${wizard_maxmemory_mb:-}"
 
 log_msg "install_callback: 开始初始化"
+mkdir -p "$PKGVAR" "$DATA_DIR" "$LOG_DIR" "${PKGVAR}/run"
 
-mkdir -p "${PKGVAR}/data" "${PKGVAR}/logs" "${PKGVAR}/run"
-
-echo "== 生成托管配置 =="
-cat > "${PKGVAR}/redis.conf" << EOF
-bind 127.0.0.1
-port ${PORT}
-requirepass ${PASSWORD}
-dir ${PKGVAR}/data
-dbfilename dump.rdb
-appendonly no
-save 900 1
-save 300 10
-save 60 10000
-appenddirname appendonlydir
-appendfsync everysec
-maxmemory 256mb
-maxmemory-policy allkeys-lru
-daemonize no
-pidfile ${PKGVAR}/run/redis.pid
-logfile ${ERR_LOG}
-EOF
-
-echo "== 启动 =="
-if ! bash "/var/apps/${APP_NAME}/cmd/main" start; then
-  fail "Redis 启动失败，请查看 ${ERR_LOG}"
+if ! data_initialized && adopt_snapshot; then
+    log_msg "数据卷为空，沿用安装前快照中的数据"
 fi
 
-echo "== 冒烟：PING =="
-export LD_LIBRARY_PATH="${APPDEST}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-sleep 1
-if "${APPDEST}/redis/redis-cli" -h 127.0.0.1 -p "${PORT}" -a "${PASSWORD}" --no-auth-warning PING 2>>"$ERR_LOG" | grep -q PONG; then
-  log_msg "冒烟通过（PONG）"
-else
-  fail "redis PING 冒烟失败"
+# 设置：向导值优先，留空的项沿用现有配置
+load_conf
+REDIS_PORT="${WIZ_PORT:-$REDIS_PORT}"
+REDIS_PASSWORD="${WIZ_PASS:-$REDIS_PASSWORD}"
+REDIS_MAXMEMORY_MB="${WIZ_MEM:-$REDIS_MAXMEMORY_MB}"
+
+is_uint "$REDIS_PORT" && (( 10#${REDIS_PORT} >= 1024 && 10#${REDIS_PORT} <= 65535 )) \
+  || fail "端口必须是 1024-65535 的整数，当前值：${REDIS_PORT}"
+is_valid_password "$REDIS_PASSWORD" \
+  || fail "Redis 密码必须是至少 8 位的字母、数字、下划线或连字符（未提供密码，或含 # \$ 空格 等会被安装器截断的字符）"
+is_uint "$REDIS_MAXMEMORY_MB" && (( 10#${REDIS_MAXMEMORY_MB} >= 16 )) \
+  || fail "内存上限必须是不少于 16 的整数（MB），当前值：${REDIS_MAXMEMORY_MB}"
+
+# 遗留进程（上次卸载或安装失败后没停干净）：占着端口，先结束
+if is_running; then
+    log_msg "发现遗留的 Redis 进程，先结束"
+    stop_redis 30 || fail "无法结束遗留的 Redis 进程，请查看 ${ERR_LOG}"
+fi
+if port_in_use; then
+    fail "端口 ${REDIS_PORT} 已被其他程序占用，请在安装向导中更换端口后重试"
 fi
 
+write_conf "$REDIS_PORT" "$REDIS_PASSWORD" "$REDIS_MAXMEMORY_MB"
+bash "${APP_BASE}/cmd/main" start || fail "Redis 启动失败，请查看 ${ERR_LOG}"
+ping_ok || fail "Redis 已启动但密码认证未通过，请查看 ${ERR_LOG}"
+
+drop_snapshot
 log_msg "install_callback: 安装完成"
 echo "INSTALL-CALLBACK-DONE"
 exit 0
