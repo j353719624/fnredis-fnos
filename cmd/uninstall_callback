@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# 功能：卸载后清理。仅当向导勾选“同时删除数据”时删除数据目录。
+# 注意：取开关值必须用 printf '%s'——写成 printf '' 会丢掉变量，
+#       开关形同虚设（历史版本的缺陷：勾了“删除数据”也不会删）。
+set -uo pipefail
+
+APP_NAME="${TRIM_APPNAME:-fnredis}"
+PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
+remove_data="$(printf '%s' "${wizard_remove_data:-false}" | tr 'A-Z' 'a-z')"
+
+case "$remove_data" in
+  true|1|yes|on)
+    rm -rf "${PKGVAR}/data" "${PKGVAR}/logs" "${PKGVAR}/run" "${PKGVAR}/redis.conf"
+    echo "uninstall_callback: redis 数据已删除"
+    ;;
+  *)
+    echo "uninstall_callback: 数据已保留于 ${PKGVAR}/data"
+    ;;
+esac
+exit 0
