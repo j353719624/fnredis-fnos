@@ -1,3 +1,5 @@
 #!/usr/bin/env bash
-# upgrade_callback
-exit 0
+# 功能：覆盖升级的后置处理。与安装后初始化完全相同：沿用数据目录、
+#       按向导（未提供则沿用现有配置）生成配置、启动并验证。
+#       upgrade_init 失败或升级中途失败导致数据卷被清空时，会从安装前快照恢复数据。
+exec bash "/var/apps/${TRIM_APPNAME:-fnredis}/cmd/install_callback" "$@"
