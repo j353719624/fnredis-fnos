@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# 功能：卸载前停止 Redis。完全自包含（执行时 target 目录可能已不可用）。
+# 飞牛卸载完应用后不会再帮应用收尾：这里必须确认进程真的退出，否则会留下占着端口的
+# 孤儿进程（表现为卸载后端口仍被占用、下次安装失败）。
+# 只结束“本应用自带的 redis-server”启动的进程，不碰其他应用或容器的 redis。
+set -uo pipefail
+
+APP_NAME="${TRIM_APPNAME:-fnredis}"
+PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
+LOG_FILE="${PKGVAR}/logs/app.log"
+
+log_msg() {
+    mkdir -p "${PKGVAR}/logs" 2>/dev/null || true
+    printf '%s - %s\n' "$(date '+%F %T')" "$1" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+# 本应用全部 redis-server 进程（与 app/scripts/common.sh 的 redis_pids 保持一致）：
+# 以应用专属包用户身份运行的 redis-server + pidfile 里记录的进程。
+# 不能用 /proc/<pid>/exe：以应用用户身份读自己进程的 exe 链接会被 ptrace 权限拒绝。
+redis_pids() {
+    local owner pid
+    if [[ "$(id -u)" == "0" ]]; then
+        owner="$(stat -c '%u' "$PKGVAR" 2>/dev/null || true)"
+    else
+        owner="$(id -u)"
+    fi
+    if [[ -n "$owner" && "$owner" != "0" ]]; then
+        pgrep -u "$owner" -x redis-server 2>/dev/null || true
+    fi
+    pid="$(head -n 1 "${PKGVAR}/run/redis.pid" 2>/dev/null | tr -cd '0-9' || true)"
+    if [[ -n "$pid" ]] && [[ "$(cat "/proc/${pid}/comm" 2>/dev/null || true)" == "redis-server" ]]; then
+        printf '%s\n' "$pid"
+    fi
+}
+
+log_msg "uninstall_init: 停止 Redis"
+
+# SIGTERM 等同 SHUTDOWN：Redis 先落盘 RDB 再退出
+if [[ -n "$(redis_pids)" ]]; then
+    redis_pids | xargs -r kill 2>/dev/null || true
+fi
+i=0
+while [[ -n "$(redis_pids)" ]] && (( i < 30 )); do
+    sleep 1
+    i=$((i + 1))
+done
+if [[ -n "$(redis_pids)" ]]; then
+    log_msg "uninstall_init: Redis 未自行退出，强制结束"
+    redis_pids | xargs -r kill -9 2>/dev/null || true
+    sleep 1
+fi
+rm -f "${PKGVAR}/run/redis.pid" 2>/dev/null || true
+
+if [[ -n "$(redis_pids)" ]]; then
+    log_msg "uninstall_init: 警告，Redis 进程仍在运行"
+    echo "uninstall_init: WARN redis 仍在运行"
+else
+    echo "uninstall_init: redis stopped"
+fi
+exit 0
