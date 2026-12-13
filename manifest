@@ -1,7 +1,7 @@
 appname                    = fnredis
-version                    = 7.0.15-1
+version                    = 7.0.15-2
 display_name               = Redis 7 缓存
-desc                       = 基于 Redis 7.0.15 社区版封装，自包含二进制与 liblzf 运行库，安装零联网下载。AOF 持久化、仅监听 127.0.0.1、密码认证，为 WeKnora 提供缓存与任务队列底座，也可独立使用。
+desc                       = 基于 Redis 7.0.15 社区版封装，自包含二进制与 liblzf 运行库，安装零联网下载。RDB 快照持久化、仅监听 127.0.0.1、密码认证，为 WeKnora 提供缓存与任务队列底座，也可独立使用。
 source                     = thirdparty
 platform                   = x86
 maintainer                 = Lunn
@@ -14,4 +14,4 @@ ctl_stop                   = true
 checkport                  = true
 service_port               = ${wizard_port}
 disable_authorization_path = true
-changelog                  = 7.0.15-1：Redis 7.0.15（Debian bookworm 构建，glibc）+ liblzf1 运行库随包，AOF 每秒持久化，数据卷存储，卸载默认保留。
+changelog                  = 7.0.15-2：修复停用后启用报端口被占用、卸载后进程不停止、设置页保存不生效、“删除数据”开关无效；安装/升级前自动在共享目录留数据快照，安装失败被回滚后下次安装自动恢复。7.0.15-1：Redis 7.0.15（Debian bookworm 构建，glibc）+ liblzf1 运行库随包，RDB 快照持久化，数据卷存储，卸载默认保留。
