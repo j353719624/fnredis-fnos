@@ -1,3 +1,48 @@
 #!/usr/bin/env bash
-# config_init
+# 功能：设置保存前校验。端口必须是 1024-65535 的整数且不能被其他程序占用（仍用当前端口不算冲突）；
+#       填了新密码时必须合法且两次一致。完全自包含。
+set -euo pipefail
+
+APP_NAME="${TRIM_APPNAME:-fnredis}"
+PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
+CONF="${PKGVAR}/redis.conf"
+
+fail() {
+    printf '%s\n' "$1" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+
+is_uint() {
+    [[ "${1:-}" =~ ^[0-9]+$ ]]
+}
+
+# 合法密码：字母、数字、下划线、连字符，至少 8 位（与 app/scripts/common.sh 保持一致）
+is_valid_password() {
+    [[ "${1:-}" =~ ^[A-Za-z0-9_-]{8,}$ ]]
+}
+
+# 命令必须永不失败：本脚本处于 set -e -o pipefail 之下
+cur_port="$({ sed -n 's/^[[:space:]]*port[[:space:]]\{1,\}//p' "$CONF" 2>/dev/null || true; } | head -n 1)"
+
+port="${wizard_port:-}"
+mem="${wizard_maxmemory_mb:-}"
+password="${wizard_password:-}"
+confirm="${wizard_password_confirm:-}"
+
+if ! is_uint "$port" || (( 10#$port < 1024 || 10#$port > 65535 )); then
+    fail "端口必须是 1024-65535 的整数，当前：${port:-空}"
+fi
+if [[ -n "$mem" ]] && (! is_uint "$mem" || (( 10#$mem < 16 ))); then
+    fail "内存上限必须是不少于 16 的整数（MB），当前：${mem}"
+fi
+if [[ -n "$password" ]]; then
+    is_valid_password "$password" \
+      || fail "Redis 密码必须是至少 8 位的字母、数字、下划线或连字符（# \$ 空格 等特殊字符会被截断）"
+    [[ "$password" == "$confirm" ]] || fail "两次输入的密码不一致"
+fi
+if [[ "$port" != "$cur_port" ]] \
+   && [[ -n "$(ss -Hltn 2>/dev/null | awk -v p=":${port}" '$4 ~ p"$"' || true)" ]]; then
+    fail "端口 ${port} 已被其他程序占用，请更换"
+fi
 exit 0
