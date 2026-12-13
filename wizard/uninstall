@@ -1,0 +1,17 @@
+[
+  {
+    "stepTitle": "卸载选项",
+    "items": [
+      {
+        "type": "switch",
+        "field": "wizard_remove_data",
+        "label": "同时删除 redis 数据",
+        "initValue": "false"
+      },
+      {
+        "type": "tips",
+        "helpText": "不勾选时 redis 数据（AOF/RDB）保留在应用数据卷，重新安装后可继续使用；勾选后数据将被永久删除。WeKnora 的任务队列与缓存数据也在这里，删除后需等待 WeKnora 重建。"
+      }
+    ]
+  }
+]
