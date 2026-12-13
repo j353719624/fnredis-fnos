@@ -1,28 +1,117 @@
 #!/usr/bin/env bash
-# 功能：安装前置校验（自包含）。
+# 功能：安装前置处理。在应用文件落盘之前执行，完全自包含（不依赖 target 目录）。
+#   1. 结束上次卸载/回滚遗留的本应用 redis-server 进程；
+#   2. 数据保护：卸载时保留的数据目录与配置，先 reflink 克隆到共享目录；
+#   3. 校验向导参数与端口占用。
+# 返回：0 通过；1 失败（错误信息写入 TRIM_TEMP_LOGFILE）。
 set -euo pipefail
-log_file="${TRIM_PKGVAR:-/tmp}/log/app.log"
-log_msg() { mkdir -p "$(dirname "$log_file")" 2>/dev/null || true; printf '%s - %s\n' "$(date '+%F %T')" "$1" >> "$log_file" 2>/dev/null || true; }
-fail() { log_msg "ERROR: $1"; printf '%s\n' "$1" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true; printf '%s\n' "$1" >&2; exit 1; }
 
-is_uint() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
-port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+APP_NAME="${TRIM_APPNAME:-fnredis}"
+PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
+LOG_FILE="${PKGVAR}/logs/app.log"
 
-port="${wizard_port:-16379}"
+log_msg() {
+    mkdir -p "${PKGVAR}/logs" 2>/dev/null || true
+    printf '%s - %s\n' "$(date '+%F %T')" "$1" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+fail() {
+    log_msg "ERROR: $1"
+    printf '%s\n' "$1" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true
+    printf '%s\n' "$1" >&2
+    exit 1
+}
+
+is_uint() {
+    [[ "${1:-}" =~ ^[0-9]+$ ]]
+}
+
+# 合法密码：字母、数字、下划线、连字符，至少 8 位（与 app/scripts/common.sh 保持一致）
+is_valid_password() {
+    [[ "${1:-}" =~ ^[A-Za-z0-9_-]{8,}$ ]]
+}
+
+port_in_use() {
+    [[ -n "$(ss -Hltn 2>/dev/null | awk -v p=":$1" '$4 ~ p"$"' || true)" ]]
+}
+
+# 本应用全部 redis-server 进程（与 app/scripts/common.sh 的 redis_pids 保持一致）。
+# 判据：以应用专属包用户身份运行的 redis-server + pidfile 里记录的进程。
+# 不能用 /proc/<pid>/exe：以应用用户身份读自己进程的 exe 链接会被 ptrace 权限拒绝。
+redis_pids() {
+    local owner pid
+    if [[ "$(id -u)" == "0" ]]; then
+        owner="$(stat -c '%u' "$PKGVAR" 2>/dev/null || true)"
+    else
+        owner="$(id -u)"
+    fi
+    if [[ -n "$owner" && "$owner" != "0" ]]; then
+        pgrep -u "$owner" -x redis-server 2>/dev/null || true
+    fi
+    pid="$(head -n 1 "${PKGVAR}/run/redis.pid" 2>/dev/null | tr -cd '0-9' || true)"
+    if [[ -n "$pid" ]] && [[ "$(cat "/proc/${pid}/comm" 2>/dev/null || true)" == "redis-server" ]]; then
+        printf '%s\n' "$pid"
+    fi
+}
+
+log_msg "install_init: 开始"
+
+# 1) 遗留进程（上次卸载或安装失败后没停干净）：占着端口，不清掉新实例起不来
+if [[ -n "$(redis_pids)" ]]; then
+    log_msg "install_init: 发现遗留的 Redis 进程，先结束"
+    redis_pids | xargs -r kill 2>/dev/null || true
+    i=0
+    while [[ -n "$(redis_pids)" ]] && (( i < 30 )); do
+        sleep 1
+        i=$((i + 1))
+    done
+    redis_pids | xargs -r kill -9 2>/dev/null || true
+    sleep 1
+    rm -f "${PKGVAR}/run/redis.pid" 2>/dev/null || true
+fi
+
+# 2) 数据保护（说明见 app/scripts/common.sh“安装前数据快照”，与 cmd/upgrade_init 保持一致）：
+#    飞牛在任何一次安装失败后都会回滚并清空应用数据卷，卸载时选择保留的数据也一起被清掉；
+#    共享目录不受影响。安装成功后 install_callback 会删除这份快照。
+data_dir="${PKGVAR}/data"
+backup_dir="$(dirname "$(dirname "$PKGVAR")")/@appshare/${APP_NAME}/backup"
+if [[ -n "$(ls -A "$data_dir" 2>/dev/null || true)" && -d "$backup_dir" && -w "$backup_dir" ]]; then
+    rm -rf "${backup_dir}/pre-install.tmp" 2>/dev/null || true
+    if mkdir -p "${backup_dir}/pre-install.tmp" \
+       && cp -a --reflink=auto "$data_dir" "${backup_dir}/pre-install.tmp/data" \
+       && { cp -a "${PKGVAR}/redis.conf" "${backup_dir}/pre-install.tmp/redis.conf" 2>/dev/null || true; }; then
+        rm -rf "${backup_dir}/pre-install.old" 2>/dev/null || true
+        if [[ -d "${backup_dir}/pre-install" ]]; then
+            mv "${backup_dir}/pre-install" "${backup_dir}/pre-install.old"
+        fi
+        mv "${backup_dir}/pre-install.tmp" "${backup_dir}/pre-install"
+        rm -rf "${backup_dir}/pre-install.old"
+        log_msg "install_init: 已保留安装前数据快照 ${backup_dir}/pre-install"
+    else
+        rm -rf "${backup_dir}/pre-install.tmp" 2>/dev/null || true
+        log_msg "install_init: 警告，安装前数据快照失败，继续安装"
+    fi
+else
+    log_msg "install_init: 无需数据快照"
+fi
+
+# 3) 参数校验
+port="${wizard_port:-}"
 password="${wizard_password:-}"
 confirm="${wizard_password_confirm:-}"
 
-if ! is_uint "$port" || (( port < 1024 || port > 65535 )); then
-  fail "端口必须是 1024-65535 的整数，当前：${port}"
+if ! is_uint "$port" || (( 10#$port < 1024 || 10#$port > 65535 )); then
+    fail "端口必须是 1024-65535 的整数，当前：${port:-空}"
 fi
-if (( ${#password} < 8 )); then
-  fail "redis 密码至少 8 位（仅用字母数字，# 或 $ 会被安装器截断）"
+if ! is_valid_password "$password"; then
+    fail "Redis 密码必须是至少 8 位的字母、数字、下划线或连字符（# \$ 空格 等特殊字符会被安装器截断）"
 fi
 if [[ "$password" != "$confirm" ]]; then
-  fail "两次输入的密码不一致"
+    fail "两次输入的密码不一致"
 fi
 if port_in_use "$port"; then
-  fail "端口 ${port} 已被占用，请更换"
+    fail "端口 ${port} 已被其他程序占用，请在安装向导中更换端口后重试"
 fi
+
 log_msg "install_init: 校验通过 (port=${port})"
 exit 0
