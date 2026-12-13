@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# 功能：安装前置校验（自包含）。
+set -euo pipefail
+log_file="${TRIM_PKGVAR:-/tmp}/log/app.log"
+log_msg() { mkdir -p "$(dirname "$log_file")" 2>/dev/null || true; printf '%s - %s\n' "$(date '+%F %T')" "$1" >> "$log_file" 2>/dev/null || true; }
+fail() { log_msg "ERROR: $1"; printf '%s\n' "$1" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true; printf '%s\n' "$1" >&2; exit 1; }
+
+is_uint() { [[ "${1:-}" =~ ^[0-9]+$ ]]; }
+port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+port="${wizard_port:-16379}"
+password="${wizard_password:-}"
+confirm="${wizard_password_confirm:-}"
+
+if ! is_uint "$port" || (( port < 1024 || port > 65535 )); then
+  fail "端口必须是 1024-65535 的整数，当前：${port}"
+fi
+if (( ${#password} < 8 )); then
+  fail "redis 密码至少 8 位（仅用字母数字，# 或 $ 会被安装器截断）"
+fi
+if [[ "$password" != "$confirm" ]]; then
+  fail "两次输入的密码不一致"
+fi
+if port_in_use "$port"; then
+  fail "端口 ${port} 已被占用，请更换"
+fi
+log_msg "install_init: 校验通过 (port=${port})"
+exit 0
