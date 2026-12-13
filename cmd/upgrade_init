@@ -1,3 +1,76 @@
 #!/usr/bin/env bash
-# upgrade_init
+# 功能：覆盖升级的前置处理：停止 Redis，并保留一份数据快照。完全自包含
+#       （执行时旧版本文件可能已被清空）。
+# 飞牛在升级/安装失败后会回滚并清空应用数据卷，共享目录不受影响：
+# 这里把数据目录 reflink 克隆到共享目录，之后重装时 install_callback 会自动认领。
+# 快照目录布局与 cmd/install_init 保持一致。
+set -uo pipefail
+
+APP_NAME="${TRIM_APPNAME:-fnredis}"
+PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
+LOG_FILE="${PKGVAR}/logs/app.log"
+
+log_msg() {
+    mkdir -p "${PKGVAR}/logs" 2>/dev/null || true
+    printf '%s - %s\n' "$(date '+%F %T')" "$1" >> "$LOG_FILE" 2>/dev/null || true
+}
+
+# 本应用全部 redis-server 进程（与 app/scripts/common.sh 的 redis_pids 保持一致）：
+# 以应用专属包用户身份运行的 redis-server + pidfile 里记录的进程。
+# 不能用 /proc/<pid>/exe：以应用用户身份读自己进程的 exe 链接会被 ptrace 权限拒绝。
+redis_pids() {
+    local owner pid
+    if [[ "$(id -u)" == "0" ]]; then
+        owner="$(stat -c '%u' "$PKGVAR" 2>/dev/null || true)"
+    else
+        owner="$(id -u)"
+    fi
+    if [[ -n "$owner" && "$owner" != "0" ]]; then
+        pgrep -u "$owner" -x redis-server 2>/dev/null || true
+    fi
+    pid="$(head -n 1 "${PKGVAR}/run/redis.pid" 2>/dev/null | tr -cd '0-9' || true)"
+    if [[ -n "$pid" ]] && [[ "$(cat "/proc/${pid}/comm" 2>/dev/null || true)" == "redis-server" ]]; then
+        printf '%s\n' "$pid"
+    fi
+}
+
+log_msg "upgrade_init: ${TRIM_OLD_APPVER:-unknown} -> ${TRIM_APPVER:-unknown}"
+
+# 停止：升级会替换 target 下的文件，运行中的进程必须先退出（SIGTERM 等同 SHUTDOWN，会落盘）
+if [[ -n "$(redis_pids)" ]]; then
+    redis_pids | xargs -r kill 2>/dev/null || true
+fi
+i=0
+while [[ -n "$(redis_pids)" ]] && (( i < 30 )); do
+    sleep 1
+    i=$((i + 1))
+done
+if [[ -n "$(redis_pids)" ]]; then
+    redis_pids | xargs -r kill -9 2>/dev/null || true
+    sleep 1
+fi
+rm -f "${PKGVAR}/run/redis.pid" 2>/dev/null || true
+
+# 数据快照
+data_dir="${PKGVAR}/data"
+backup_dir="$(dirname "$(dirname "$PKGVAR")")/@appshare/${APP_NAME}/backup"
+if [[ -n "$(ls -A "$data_dir" 2>/dev/null || true)" && -d "$backup_dir" && -w "$backup_dir" ]]; then
+    rm -rf "${backup_dir}/pre-install.tmp" 2>/dev/null || true
+    if mkdir -p "${backup_dir}/pre-install.tmp" \
+       && cp -a --reflink=auto "$data_dir" "${backup_dir}/pre-install.tmp/data" \
+       && { cp -a "${PKGVAR}/redis.conf" "${backup_dir}/pre-install.tmp/redis.conf" 2>/dev/null || true; }; then
+        rm -rf "${backup_dir}/pre-install.old" 2>/dev/null || true
+        if [[ -d "${backup_dir}/pre-install" ]]; then
+            mv "${backup_dir}/pre-install" "${backup_dir}/pre-install.old"
+        fi
+        mv "${backup_dir}/pre-install.tmp" "${backup_dir}/pre-install"
+        rm -rf "${backup_dir}/pre-install.old"
+        log_msg "upgrade_init: 已保留升级前数据快照 ${backup_dir}/pre-install"
+    else
+        rm -rf "${backup_dir}/pre-install.tmp" 2>/dev/null || true
+        log_msg "upgrade_init: 警告，升级前数据快照失败，继续升级"
+    fi
+fi
+
+log_msg "upgrade_init: 完成"
 exit 0
