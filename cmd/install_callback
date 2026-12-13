@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# 功能：安装后初始化。生成配置、启动、冒烟。
+set -uo pipefail
+
+APP_NAME="${TRIM_APPNAME:-fnredis}"
+APPDEST="${TRIM_APPDEST:-/var/apps/${APP_NAME}/target}"
+PKGVAR="${TRIM_PKGVAR:-/vol2/@appdata/${APP_NAME}}"
+PKGETC="${TRIM_PKGETC:-/vol2/@appconf/${APP_NAME}}"
+LOG_DIR="${PKGVAR}/logs"
+LOG_FILE="${LOG_DIR}/app.log"
+ERR_LOG="${LOG_DIR}/redis-err.log"
+
+APP_USER="${TRIM_USERNAME:-fnredis}"
+PORT="${wizard_port:-16379}"
+PASSWORD="${wizard_password:-}"
+
+log_msg() { mkdir -p "$LOG_DIR"; printf '%s - %s\n' "$(date '+%F %T')" "$1" >> "$LOG_FILE"; }
+fail() { log_msg "ERROR: $1"; printf '%s\n' "$1" > "${TRIM_TEMP_LOGFILE:-/dev/null}" 2>/dev/null || true; printf '%s\n' "$1" >&2; exit 1; }
+
+log_msg "install_callback: 开始初始化"
+
+mkdir -p "${PKGVAR}/data" "${PKGVAR}/logs" "${PKGVAR}/run"
+
+echo "== 生成托管配置 =="
+cat > "${PKGVAR}/redis.conf" << EOF
+bind 127.0.0.1
+port ${PORT}
+requirepass ${PASSWORD}
+dir ${PKGVAR}/data
+dbfilename dump.rdb
+appendonly no
+save 900 1
+save 300 10
+save 60 10000
+appenddirname appendonlydir
+appendfsync everysec
+maxmemory 256mb
+maxmemory-policy allkeys-lru
+daemonize no
+pidfile ${PKGVAR}/run/redis.pid
+logfile ${ERR_LOG}
+EOF
+
+echo "== 启动 =="
+if ! bash "/var/apps/${APP_NAME}/cmd/main" start; then
+  fail "Redis 启动失败，请查看 ${ERR_LOG}"
+fi
+
+echo "== 冒烟：PING =="
+export LD_LIBRARY_PATH="${APPDEST}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+sleep 1
+if "${APPDEST}/redis/redis-cli" -h 127.0.0.1 -p "${PORT}" -a "${PASSWORD}" --no-auth-warning PING 2>>"$ERR_LOG" | grep -q PONG; then
+  log_msg "冒烟通过（PONG）"
+else
+  fail "redis PING 冒烟失败"
+fi
+
+log_msg "install_callback: 安装完成"
+echo "INSTALL-CALLBACK-DONE"
+exit 0
