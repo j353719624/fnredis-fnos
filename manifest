@@ -1,0 +1,17 @@
+appname                    = fnredis
+version                    = 7.0.15-1
+display_name               = Redis 7 (WeKnora 缓存)
+desc                       = 基于 Redis 7.0.15 社区版封装，自包含二进制与 liblzf 运行库，安装零联网下载。AOF 持久化、仅监听 127.0.0.1、密码认证，为 WeKnora 提供缓存与任务队列底座，也可独立使用。
+source                     = thirdparty
+platform                   = x86
+maintainer                 = Lunn
+maintainer_url             = https://github.com/j353719624/fnredis-fnos
+distributor                = Lunn
+distributor_url            = https://github.com/j353719624/fnredis-fnos
+os_min_version             = 1.1.3100
+install_type               =
+ctl_stop                   = true
+checkport                  = true
+service_port               = ${wizard_port}
+disable_authorization_path = true
+changelog                  = 7.0.15-1：Redis 7.0.15（Debian bookworm 构建，glibc）+ liblzf1 运行库随包，AOF 每秒持久化，数据卷存储，卸载默认保留。
