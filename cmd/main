@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# 功能：应用运行控制。start / stop / status。
+# 说明：端口被其他程序占用、上次没停干净的遗留进程，都在这里处理，
+#       保证“停用→启用”“卸载→重装”可以反复做而不出现端口冲突。
+set -euo pipefail
+
+source "${TRIM_APPDEST:-/var/apps/fnredis/target}/scripts/common.sh"
+
+case "${1:-}" in
+  start)
+    load_conf
+    if is_running; then
+        if ping_ok; then
+            echo "already running"
+            exit 0
+        fi
+        echo "redis 进程在运行但不应答，重启它"
+        stop_redis 30 || fail "无响应的 Redis 进程无法结束，请查看 ${ERR_LOG}"
+    fi
+    if port_in_use; then
+        fail "端口 ${REDIS_PORT} 已被其他程序占用，请到应用设置中更换端口"
+    fi
+    [[ -x "$REDIS_BIN" ]] || fail "应用文件不完整：缺少 ${REDIS_BIN}"
+    [[ -r "$CONF" ]] || fail "缺少配置文件 ${CONF}，请重新安装应用"
+    mkdir -p "$DATA_DIR" "$LOG_DIR" "${PKGVAR}/run"
+    export LD_LIBRARY_PATH="${LIB_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+    # --daemonize yes 显式写在命令行上（优先级高于配置文件）：旧版本生成的配置里写的是 daemonize no，
+    # 只依赖配置文件的话 Redis 会以前台方式运行，本脚本就会一直停在这一行
+    "$REDIS_BIN" "$CONF" --daemonize yes >> "$LAUNCHER_LOG" 2>&1 || fail "Redis 启动失败，请查看 ${ERR_LOG}"
+    i=0
+    while (( i < 30 )); do
+        if ping_ok; then
+            echo "redis started on port ${REDIS_PORT}"
+            exit 0
+        fi
+        is_running || break
+        sleep 1
+        i=$((i + 1))
+    done
+    stop_redis 5 || true
+    fail "Redis 未能启动（端口 ${REDIS_PORT} 上没有通过认证的应答），请查看 ${ERR_LOG}"
+    ;;
+  stop)
+    load_conf
+    stop_redis 30 || true
+    if is_running; then
+        log_msg "ERROR: stop 之后 Redis 进程仍在运行"
+        echo "redis stop failed: process still alive"
+        exit 1
+    fi
+    echo "redis stopped"
+    ;;
+  status)
+    load_conf
+    is_running && exit 0
+    exit 3
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|status}" >&2
+    exit 1
+    ;;
+esac
