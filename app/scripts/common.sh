@@ -170,8 +170,8 @@ save 900 1
 save 300 10
 save 60 10000
 stop-writes-on-bgsave-error yes
-# 内存上限与淘汰策略：noeviction = 写满时返回错误，而不是悄悄删掉 key。
-# 本实例承载 WeKnora 的任务队列，静默淘汰可能丢任务，宁可让写入报错。
+# 内存上限与淘汰策略：noeviction = 写满时返回错误，而不是悄悄删掉 key
+# （静默淘汰可能丢任务，宁可让写入报错）。
 maxmemory ${maxmem_mb}mb
 maxmemory-policy noeviction
 daemonize yes
