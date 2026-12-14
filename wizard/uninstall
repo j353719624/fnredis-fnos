@@ -1,16 +1,32 @@
 [
   {
-    "stepTitle": "卸载选项",
+    "stepTitle": "确认卸载",
     "items": [
       {
-        "type": "switch",
-        "field": "wizard_remove_data",
-        "label": "同时删除 redis 数据",
-        "initValue": "false"
+        "type": "radio",
+        "field": "wizard_keep_data",
+        "label": "数据保留选项",
+        "initValue": "keep",
+        "options": [
+          {
+            "label": "保留数据（推荐）- 将来重新安装时可恢复",
+            "value": "keep"
+          },
+          {
+            "label": "删除所有数据 - 此操作不可恢复！",
+            "value": "delete"
+          }
+        ],
+        "rules": [
+          {
+            "required": true,
+            "message": "请选择数据处理方式"
+          }
+        ]
       },
       {
         "type": "tips",
-        "helpText": "不勾选时 redis 数据（RDB 快照）与配置保留在应用数据卷，重新安装后可继续使用；勾选后数据将被永久删除。WeKnora 的任务队列与缓存数据也在这里，删除后需等待 WeKnora 重建。保留数据后重装时请确保安装成功：安装失败会被飞牛回滚并清空数据卷（应用会在安装前自动在共享目录 fnredis/backup 留一份快照用于恢复）。"
+        "helpText": "警告：选择删除数据后，缓存与任务队列数据将永久丢失，WeKnora 会在重启后自行重建；本应用的配置也会一并删除。卸载前会自动停止 Redis（先落盘）并确认进程退出，不会影响其他应用或容器的 redis。"
       }
     ]
   }
