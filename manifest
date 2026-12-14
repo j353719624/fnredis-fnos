@@ -1,7 +1,7 @@
 appname                    = fnredis
 version                    = 7.0.15-2
 display_name               = Redis 7
-desc                       = 基于 Redis 7.0.15 社区版封装，自包含二进制与 liblzf 运行库，安装零联网下载。RDB 快照持久化、仅监听 127.0.0.1、密码认证，为 WeKnora 提供缓存与任务队列底座，也可独立使用。
+desc                       = 基于 Redis 7.0.15 社区版封装，自包含二进制与 liblzf 运行库，安装零联网下载。RDB 快照持久化、仅监听 127.0.0.1、密码认证，可作缓存与任务队列底座，也可独立使用。
 source                     = thirdparty
 platform                   = x86
 maintainer                 = Lunn
