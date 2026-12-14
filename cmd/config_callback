@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 功能：应用设置保存后生效。按设置页的值重写托管配置并重启 Redis；密码留空表示不修改。
-#       端口或密码变化后，WeKnora 等客户端的 REDIS_ADDR / REDIS_PASSWORD 需要同步修改。
+#       端口或密码变化后，客户端的连接参数（REDIS_ADDR / REDIS_PASSWORD）需要同步修改。
 #       新设置下启动失败时，自动回滚到之前的配置并恢复服务。
 set -euo pipefail
 
